@@ -15,7 +15,7 @@ mvn install:install-file \
 export JAVA_HOME="${GRAALVM_HOME}"; \
 mkdir -p /opt/javaenclave; \
 mvn -f third-party-libs/bouncycastle-native/pom.xml clean install -DskipTests; \
-mvn -f sdk/pom.xml clean install -DskipTests; \
+mvn -f sdk/pom.xml clean install -Pnative -DskipTests; \
 cp -r sdk/native/bin /opt/javaenclave; \
 cp -r sdk/native/config /opt/javaenclave; \
 cp -r sdk/native/stubs /opt/javaenclave; \
