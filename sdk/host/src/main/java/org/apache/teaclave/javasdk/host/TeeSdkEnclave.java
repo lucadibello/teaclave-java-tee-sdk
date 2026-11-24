@@ -39,8 +39,6 @@ final class TeeSdkEnclave extends AbstractEnclave {
     // isolate stores svm created isolate instance.
     // In Teaclave Java TEE SDK only one isolateHandle instance will be created.
     private long isolateHandle;
-    // isolateThreadHandle stores the first attached isolateThread Handle.
-    private long isolateThreadHandle;
     private final SGXEnclaveInfo enclaveInfo;
 
     private void extractNativeResource() throws EnclaveCreatingException {
@@ -84,12 +82,8 @@ final class TeeSdkEnclave extends AbstractEnclave {
         // Create tee sdk enclave by native call, enclaveHandler is set in jni in nativeHandlerContext.
         nativeCreateEnclave(mode.getValue(), extractTempPath.getTeeSdkSignedFilePath());
         try {
-            // Create svm attach isolate and isolateThread, and they are set in jni in nativeHandlerContext.
+            // Create svm attach isolate, its handle is set in jni in nativeHandlerContext.
             nativeSvmAttachIsolate(enclaveHandle, TeeSdkEnclaveConfigure.getInstance().isEnableTeeSDKSymbolTracing(), buildSVMHeapConf());
-
-            // Initialize per-TCS IsolateThread cache mode.
-            nativeInitializeThreadCache(enclaveHandle, isolateHandle, 2);
-
             // Create enclave info.
             boolean isDebuggable = mode.getValue() != 0x2;
             enclaveInfo = new SGXEnclaveInfo(
@@ -97,8 +91,14 @@ final class TeeSdkEnclave extends AbstractEnclave {
                     isDebuggable,
                     TeeSdkEnclaveConfigure.getInstance().getMaxEnclaveEPCMemorySizeBytes(),
                     TeeSdkEnclaveConfigure.getInstance().getMaxEnclaveThreadNum());
-        } catch (IOException e) {
-            throw new EnclaveCreatingException(e);
+        } catch (IOException | EnclaveCreatingException | RuntimeException e) {
+            // Don't leak the enclave (and its EPC) when creation fails half way.
+            try {
+                nativeDestroyEnclave(enclaveHandle);
+            } catch (EnclaveDestroyingException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e instanceof EnclaveCreatingException ? (EnclaveCreatingException) e : new EnclaveCreatingException(e);
         }
     }
 
@@ -116,13 +116,9 @@ final class TeeSdkEnclave extends AbstractEnclave {
 
     private native byte[] nativeUnloadService(long enclaveHandler, long isolateHandler, byte[] serviceHandler) throws ServicesUnloadingException;
 
-    private native int nativeSvmDetachIsolate(long enclaveHandler, long isolateThreadHandler) throws EnclaveDestroyingException;
+    private native int nativeSvmDetachIsolate(long enclaveHandler, long isolateHandler) throws EnclaveDestroyingException;
 
     private native int nativeDestroyEnclave(long enclaveHandler) throws EnclaveDestroyingException;
-
-    private native int nativeInitializeThreadCache(long enclaveHandler, long isolateHandler, int threadCount) throws EnclaveCreatingException;
-
-    private native void nativeReleaseThreadCache(long enclaveHandler);
 
     static int verifyAttestationReport(byte[] quote) throws RemoteAttestationException {
         return SGXRemoteAttestationVerify.VerifyAttestationReport(quote);
@@ -178,14 +174,10 @@ final class TeeSdkEnclave extends AbstractEnclave {
             try (MetricTraceContext trace = new MetricTraceContext(
                     this.getEnclaveInfo(),
                     MetricTraceContext.LogPrefix.METRIC_LOG_ENCLAVE_DESTROYING_PATTERN)) {
-                // interrupt enclave services' recycler firstly.
+                // interrupt enclave recycler
                 this.getEnclaveContext().getEnclaveServicesRecycler().interruptServiceRecycler();
-                // Release pool helper threads so they exit and their IsolateThreads
-                // can be cleaned up during isolate teardown.
-                nativeReleaseThreadCache(enclaveHandle);
-                // destroy svm isolate.
-                nativeSvmDetachIsolate(enclaveHandle, isolateThreadHandle);
-                // destroy the enclave.
+                // destroy svm isolate + enclave 
+                nativeSvmDetachIsolate(enclaveHandle, isolateHandle);
                 nativeDestroyEnclave(enclaveHandle);
                 EnclaveInfoManager.getEnclaveInfoManagerInstance().removeEnclave(this);
             } catch (MetricTraceLogWriteException e) {
