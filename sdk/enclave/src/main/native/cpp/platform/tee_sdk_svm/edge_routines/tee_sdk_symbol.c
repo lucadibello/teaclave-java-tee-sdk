@@ -17,7 +17,10 @@
 
 #include "tee_sdk_enclave_t.h"
 #include "tee_sdk_symbol.h"
+#include <errno.h>
 #include <string.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 int enable_trace_symbol_calling = 0x0;
 
@@ -109,19 +112,8 @@ unsigned long int pthread_self(void) {
     return (unsigned long int)get_thread_data();
 }
 
-#define POOL_LOG(fmt, ...) printf("[pool] " fmt, ##__VA_ARGS__)
-
-/* Worker lifecycle counters. Non-static so wrapper can print them at destroy time. */
-volatile long g_pt_created = 0;
-volatile long g_pt_destroyed = 0;
-volatile long g_pt_getstack = 0;
-
 int pthread_attr_init(pthread_attr *attr) {
     TRACE_SYMBOL_CALL();
-    long n = __sync_add_and_fetch(&g_pt_created, 1);
-    POOL_LOG("pthread_attr_init#%ld created=%ld destroyed=%ld in_flight=%ld\n",
-             n, g_pt_created, g_pt_destroyed,
-             g_pt_created - g_pt_destroyed);
     return 0;
 }
 
@@ -135,22 +127,13 @@ int pthread_attr_setdetachstate(pthread_attr *attr, int detachstate) {
     return 0;
 }
 
-/*
- * Return the real TCS stack bounds for the calling thread.
- */
 int pthread_attr_getstack(const pthread_attr *a, void ** addr, size_t *size) {
     TRACE_SYMBOL_CALL();
     thread_data *self = (thread_data *)get_thread_data();
     uint64_t stack_base_addr = self->__stack_base_addr;
     uint64_t stack_limit_addr = self->__stack_limit_addr;
-
     *size = (int)ROUND_TO_PAGE(stack_base_addr - stack_limit_addr);
     *addr = (void *)stack_limit_addr;
-    long n = __sync_add_and_fetch(&g_pt_getstack, 1);
-    POOL_LOG("pthread_attr_getstack#%ld tcs_self=%p"
-             " created=%ld destroyed=%ld in_flight=%ld\n",
-             n, (void*)self, g_pt_created, g_pt_destroyed,
-             g_pt_created - g_pt_destroyed);
     return 0;
 }
 
@@ -182,9 +165,36 @@ int pthread_condattr_setclock() {
     return 0;
 }
 
-int pthread_cond_timedwait() {
+/* Provided by libsgx_pthread; the SGX pthread types are not visible next to the shims in this file. */
+int pthread_mutex_lock(void *mutex);
+int pthread_mutex_unlock(void *mutex);
+
+#define TIMEDWAIT_MAX_SLEEP_NS 1000000L // 1ms
+
+/*
+ * pthread_cond_timedwait shim: SGX has no timed condition wait.
+ * Used by SVM (PosixParkEvent, PthreadVMCondition) for Thread.sleep/parkNanos/wait(ms).
+ * Hence, the parameter `cond` is ignored.
+ */
+int pthread_cond_timedwait(void *cond, void *mutex, const struct timespec *abstime) {
     TRACE_SYMBOL_CALL();
-    return 0;
+    (void)cond; // ignored. Used by SVM (PosixParkEvent, PthreadVMCondition) for Thread.sleep/parkNanos/wait(ms)
+    struct timespec now;
+    long long remaining = TIMEDWAIT_MAX_SLEEP_NS;
+    // clock_gettime is an OCALL and can fail: then nap once and report a spurious wakeup
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        remaining = (long long)(abstime->tv_sec - now.tv_sec) * 1000000000LL + (abstime->tv_nsec - now.tv_nsec);
+        if (remaining <= 0) {
+            // deadline passed (slept for too much)
+            return ETIMEDOUT;
+        }
+    }
+    struct timespec nap = {0, remaining < TIMEDWAIT_MAX_SLEEP_NS ? (long)remaining : TIMEDWAIT_MAX_SLEEP_NS};
+    // release lock and nap
+    pthread_mutex_unlock(mutex);
+    nanosleep(&nap, NULL);
+    pthread_mutex_lock(mutex);
+    return 0; // report spurious wakeup
 }
 
 int pthread_getattr_np() {
@@ -199,12 +209,6 @@ int pthread_attr_setstacksize() {
 
 int pthread_attr_destroy() {
     TRACE_SYMBOL_CALL();
-    long n = __sync_add_and_fetch(&g_pt_destroyed, 1);
-    thread_data *self = (thread_data *)get_thread_data();
-    POOL_LOG("pthread_attr_destroy#%ld tcs_self=%p created=%ld destroyed=%ld"
-             " in_flight=%ld\n",
-             n, (void*)self, g_pt_created, g_pt_destroyed,
-             g_pt_created - g_pt_destroyed);
     return 0;
 }
 
