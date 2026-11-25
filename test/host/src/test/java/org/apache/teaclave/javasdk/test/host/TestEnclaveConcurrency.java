@@ -3,9 +3,12 @@ package org.apache.teaclave.javasdk.test.host;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Iterator;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +18,8 @@ import org.apache.teaclave.javasdk.host.Enclave;
 import org.apache.teaclave.javasdk.host.EnclaveFactory;
 import org.apache.teaclave.javasdk.host.EnclaveType;
 import org.apache.teaclave.javasdk.test.common.ConcurrencyCalculate;
+import org.apache.teaclave.javasdk.test.common.EnclaveException;
+import org.apache.teaclave.javasdk.test.common.JavaEnclaveException;
 import org.apache.teaclave.javasdk.test.common.SimpleService;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +35,15 @@ public class TestEnclaveConcurrency {
     private Enclave currentEnclave;
     protected SimpleService service;
     protected ConcurrencyCalculate concurrencyService;
+    // Failures of worker threads; a test must not pass just because its latch counted down.
+    private final Queue<Throwable> workerErrors = new ConcurrentLinkedQueue<>();
+
+    private void assertNoWorkerErrors() {
+        Throwable first = workerErrors.peek();
+        if (first != null) {
+            throw new AssertionError(workerErrors.size() + " worker call(s) failed", first);
+        }
+    }
 
     void setUp(EnclaveType type) throws Exception {
         System.out.println("[host] Creating enclave of type " + type + "...");
@@ -48,6 +62,12 @@ public class TestEnclaveConcurrency {
             "No ConcurrencyCalculate found"
         );
         concurrencyService = calcIter.next();
+    }
+
+    // Teardown waits for live enclave threads (known limit), so join them first: a hang
+    // then shows up here, as the enclave thread's exit, not as a slow destroy.
+    private void awaitAsyncThread() throws InterruptedException {
+        while (service.isAsyncThreadRunning()) Thread.sleep(50);
     }
 
     void tearDown() throws Exception {
@@ -169,7 +189,8 @@ public class TestEnclaveConcurrency {
                             ) throw new AssertionError();
                             total.incrementAndGet();
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -177,6 +198,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
             assertEquals(hostThreads * callsPerThread, total.get());
         } finally {
             tearDown();
@@ -206,7 +228,8 @@ public class TestEnclaveConcurrency {
                             c < callsPerThread;
                             c++
                         ) service.computeResult(200);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -215,6 +238,8 @@ public class TestEnclaveConcurrency {
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
             service.stopAsyncThread();
+            awaitAsyncThread();
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -248,7 +273,8 @@ public class TestEnclaveConcurrency {
                             c < callsPerThread;
                             c++
                         ) service.addContribution("u", "k", 1.0);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -256,6 +282,8 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
+            awaitAsyncThread();
             assertNotNull(service.pollFullSnapshotNoSecureRandomResult());
         } finally {
             tearDown();
@@ -281,7 +309,8 @@ public class TestEnclaveConcurrency {
                 new Thread(() -> {
                     try {
                         for (int c = 0; c < callsPerThread; c++) service.noop();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -289,7 +318,11 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
+            // ~1/256 of random bytes are zero; mostly-zero output means no entropy.
+            assertTrue(service.secureRandomNonZero(4096) > 3900);
             service.stopAsyncThread();
+            awaitAsyncThread();
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -359,7 +392,8 @@ public class TestEnclaveConcurrency {
                             c < callsPerThread;
                             c++
                         ) service.someWork();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -367,6 +401,47 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
+        } finally {
+            tearDown();
+        }
+    }
+
+    // Same as above, but the enclave threads die by an uncaught exception.
+    @ParameterizedTest
+    @EnumSource(
+        value = EnclaveType.class,
+        mode = EnumSource.Mode.EXCLUDE,
+        names = { "NONE", "EMBEDDED_LIB_OS" }
+    )
+    void enclave_noZombieAfterThrowingThread(EnclaveType type) throws Exception {
+        setUp(type);
+        try {
+            System.out.println(
+                "[host] Starting enclave_noZombieAfterThrowingThread"
+            );
+            assertEquals(2, service.runThrowingThreads(2));
+            int hostThreads = 4,
+                callsPerThread = 200;
+            CountDownLatch done = new CountDownLatch(hostThreads);
+            for (int t = 0; t < hostThreads; t++) {
+                new Thread(() -> {
+                    try {
+                        for (
+                            int c = 0;
+                            c < callsPerThread;
+                            c++
+                        ) service.someWork();
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
+                    } finally {
+                        done.countDown();
+                    }
+                })
+                    .start();
+            }
+            assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -396,7 +471,8 @@ public class TestEnclaveConcurrency {
                             service.runNInlineThreads(inlinePerCall, 15) !=
                             expected
                         ) throw new AssertionError();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -404,6 +480,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(120, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -429,7 +506,8 @@ public class TestEnclaveConcurrency {
                         if (
                             service.echoInt(0xC0FFEE + tid) == 0xC0FFEE + tid
                         ) correct.incrementAndGet();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -437,6 +515,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
             assertEquals(hostThreads, correct.get());
         } finally {
             tearDown();
@@ -465,7 +544,8 @@ public class TestEnclaveConcurrency {
                             service.echoInt((tid << 20) | c) ==
                             ((tid << 20) | c)
                         ) ok.incrementAndGet();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -473,6 +553,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(180, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
             assertEquals((long) hostThreads * callsPerThread, ok.get());
         } finally {
             tearDown();
@@ -509,7 +590,8 @@ public class TestEnclaveConcurrency {
                                 default -> service.noop();
                             }
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -517,6 +599,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(120, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -549,7 +632,8 @@ public class TestEnclaveConcurrency {
                                 ) ==
                                 ((round << 24) | (tid << 12) | c)
                             ) ok.incrementAndGet();
-                        } catch (Throwable ignored) {
+                        } catch (Throwable e) {
+                            workerErrors.add(e);
                         } finally {
                             done.countDown();
                         }
@@ -557,6 +641,7 @@ public class TestEnclaveConcurrency {
                         .start();
                 }
                 assertTrue(done.await(60, TimeUnit.SECONDS));
+                assertNoWorkerErrors();
             }
             assertEquals(rounds * threadsPerRound * callsPerThread, ok.get());
         } finally {
@@ -588,7 +673,8 @@ public class TestEnclaveConcurrency {
                             service.echoInt((tid << 16) | c) ==
                             ((tid << 16) | c)
                         ) ok.incrementAndGet();
-                    } catch (Throwable ignored) {
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -596,6 +682,7 @@ public class TestEnclaveConcurrency {
                     .start();
             }
             assertTrue(done.await(120, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
             assertEquals(hostThreads * callsPerThread, ok.get());
         } finally {
             tearDown();
@@ -619,7 +706,8 @@ public class TestEnclaveConcurrency {
             for (int t = 0; t < workerThreads; t++) new Thread(() -> {
                 try {
                     for (int c = 0; c < callsPerWorker; c++) service.noop();
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    workerErrors.add(e);
                 } finally {
                     done.countDown();
                 }
@@ -630,13 +718,15 @@ public class TestEnclaveConcurrency {
                     for (int i = 0; i < loadReps; i++) currentEnclave.load(
                         SimpleService.class
                     );
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
+                    workerErrors.add(e);
                 } finally {
                     done.countDown();
                 }
             })
                 .start();
             assertTrue(done.await(120, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
         } finally {
             tearDown();
         }
@@ -688,7 +778,95 @@ public class TestEnclaveConcurrency {
             Enclave enc = EnclaveFactory.create(type);
             SimpleService svc = enc.load(SimpleService.class).next();
             svc.noop();
+            // An exited enclave thread is what used to wedge destroy (pthread_join on a TCS).
+            assertEquals(55, svc.runInlineThread(10));
             enc.destroy();
         }
+    }
+
+    // Exceptions marshalled out of ECALLs that overlap with ECALLs of other lengths.
+    @ParameterizedTest
+    @EnumSource(
+        value = EnclaveType.class,
+        mode = EnumSource.Mode.EXCLUDE,
+        names = { "NONE", "EMBEDDED_LIB_OS" }
+    )
+    void host_concurrentExceptions(EnclaveType type) throws Exception {
+        setUp(type);
+        try {
+            System.out.println("[host] Starting host_concurrentExceptions");
+            EnclaveException exc = currentEnclave
+                .load(EnclaveException.class)
+                .next();
+            int hostThreads = 8,
+                callsPerThread = 100;
+            CountDownLatch done = new CountDownLatch(hostThreads);
+            for (int t = 0; t < hostThreads; t++) {
+                new Thread(() -> {
+                    try {
+                        ThreadLocalRandom rng = ThreadLocalRandom.current();
+                        for (int c = 0; c < callsPerThread; c++) {
+                            if (rng.nextBoolean()) {
+                                int v = rng.nextInt();
+                                assertEquals(
+                                    v,
+                                    service.echoIntWithWork(
+                                        v,
+                                        rng.nextInt(100_000)
+                                    )
+                                );
+                            } else assertThrows(
+                                JavaEnclaveException.class,
+                                () -> exc.enclaveException("concurrent")
+                            );
+                        }
+                    } catch (Throwable e) {
+                        workerErrors.add(e);
+                    } finally {
+                        done.countDown();
+                    }
+                })
+                    .start();
+            }
+            assertTrue(done.await(60, TimeUnit.SECONDS));
+            assertNoWorkerErrors();
+        } finally {
+            tearDown();
+        }
+    }
+
+    // Create, call and destroy each on a different host thread that exits afterwards.
+    @ParameterizedTest
+    @EnumSource(
+        value = EnclaveType.class,
+        mode = EnumSource.Mode.EXCLUDE,
+        names = { "NONE", "EMBEDDED_LIB_OS" }
+    )
+    void host_destroyFromOtherThread(EnclaveType type) throws Exception {
+        System.out.println("[host] Starting host_destroyFromOtherThread");
+        Enclave[] enc = new Enclave[1];
+        runOnNewThread(() -> enc[0] = EnclaveFactory.create(type));
+        SimpleService svc = enc[0].load(SimpleService.class).next();
+        runOnNewThread(() -> {
+            for (int i = 0; i < 100; i++) assertEquals(i, svc.echoInt(i));
+        });
+        runOnNewThread(() -> enc[0].destroy());
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private void runOnNewThread(ThrowingRunnable r) throws Exception {
+        Thread t = new Thread(() -> {
+            try {
+                r.run();
+            } catch (Throwable e) {
+                workerErrors.add(e);
+            }
+        });
+        t.start();
+        t.join();
+        assertNoWorkerErrors();
     }
 }

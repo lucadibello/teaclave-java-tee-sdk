@@ -32,11 +32,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @AutoService(SimpleService.class)
 public class SimpleEnclaveImpl implements SimpleService {
 
-    private Thread asyncThread;
+    // Started and stopped by different ECALLs, i.e. different host threads.
+    private volatile Thread asyncThread;
 
     // ---- Shared state mimicking StreamingDPMechanism ----
     private final Object bufferLock = new Object();
@@ -625,12 +628,22 @@ public class SimpleEnclaveImpl implements SimpleService {
 
     @Override
     public boolean isInlineThreadSynchronous() {
-        boolean[] flag = {false};
+        // The worker cannot set the flag before it is read, unless start() ran it on this thread.
+        CountDownLatch read = new CountDownLatch(1);
+        AtomicBoolean flag = new AtomicBoolean();
         Thread t = new Thread(() -> {
-            flag[0] = true;
+            try {
+                read.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            flag.set(true);
         }, "enclave-inline-flag");
         t.start();
-        return flag[0];
+        boolean ranInline = flag.get();
+        read.countDown();
+        joinUninterruptibly(t);
+        return ranInline;
     }
 
     @Override
@@ -642,9 +655,18 @@ public class SimpleEnclaveImpl implements SimpleService {
                 partial[0] = fib(fibN);
             }, "enclave-inline-" + i);
             t.start();
+            joinUninterruptibly(t);
             total += partial[0];
         }
         return total;
+    }
+
+    private static void joinUninterruptibly(Thread t) {
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override
@@ -659,5 +681,32 @@ public class SimpleEnclaveImpl implements SimpleService {
             acc = (acc * 1103515245 + 12345) & 0x7fffffff;
         }
         return value | (acc & 0);
+    }
+
+    @Override
+    public int runThrowingThreads(int n) {
+        Thread[] threads = new Thread[n];
+        for (int i = 0; i < n; i++) {
+            threads[i] = new Thread(() -> {
+                throw new IllegalStateException("uncaught in enclave thread");
+            }, "enclave-throwing-" + i);
+            threads[i].setUncaughtExceptionHandler((t, e) -> {});
+            threads[i].start();
+        }
+        int terminated = 0;
+        for (Thread t : threads) {
+            joinUninterruptibly(t);
+            if (!t.isAlive()) terminated++;
+        }
+        return terminated;
+    }
+
+    @Override
+    public int secureRandomNonZero(int n) {
+        byte[] bytes = new byte[n];
+        new SecureRandom().nextBytes(bytes);
+        int nonZero = 0;
+        for (byte b : bytes) if (b != 0) nonZero++;
+        return nonZero;
     }
 }

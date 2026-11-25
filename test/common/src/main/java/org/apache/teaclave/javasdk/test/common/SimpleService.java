@@ -194,4 +194,18 @@ public interface SimpleService {
      * Returns the input value after spinning for roughly cpuLoops.
      */
     int echoIntWithWork(int value, int cpuLoops);
+
+    /**
+     * Starts n enclave threads that die with an uncaught exception and joins them.
+     *
+     * @return number of threads that terminated
+     */
+    int runThrowingThreads(int n);
+
+    /**
+     * Draws n bytes from a fresh SecureRandom inside the ECALL.
+     *
+     * @return number of non-zero bytes drawn
+     */
+    int secureRandomNonZero(int n);
 }
