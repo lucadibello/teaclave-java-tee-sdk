@@ -52,13 +52,5 @@ FROM base AS sdk
 
 COPY . /tmp/teaclave-sdk
 WORKDIR /tmp/teaclave-sdk
-# Intel dropped the stdc_ex POSIX layer after SGX SDK 2.17; rebuild it against the installed SDK.
-RUN make -C third-party-libs/sgx-stdc-ex install clean \
-  && mvn -q install:install-file -DgroupId=org.graalvm.compiler -DartifactId=graal-processor \
-    -Dversion=22.2.0 -Dpackaging=jar -Dfile="${GRAALVM_HOME}/lib/graal/graal-processor.jar" \
-  && mvn -f third-party-libs/bouncycastle-native/pom.xml clean install -DskipTests \
-  && mvn -f sdk/pom.xml clean install -DskipTests \
-  && mkdir -p /opt/javaenclave \
-  && cp -r sdk/native/bin sdk/native/config sdk/native/stubs sdk/native/script/build_app /opt/javaenclave/ \
-  && rm -rf /tmp/teaclave-sdk
+RUN make install && rm -rf /tmp/teaclave-sdk
 WORKDIR /

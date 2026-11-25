@@ -1,32 +1,15 @@
 {
     "name": "Teaclave Java TEE SDK devcontainer",
     "build": {
-        "dockerfile": "Dockerfile",
+        "dockerfile": "../tools/cicd/ubuntu-26.04/Dockerfile",
         "context": "..",
-        "args": {
-            "REMOTE_USER": "dev",
-            "REMOTE_UID": "1010",
-            "REMOTE_GID": "1010",
-            "GIT_EMAIL": "your_name@your_domain.com",
-            "GIT_NAME": "your name"
-        }
+        "target": "base",
+        "options": ["--platform=linux/amd64"]
     },
-    "remoteUser": "dev",
     "runArgs": [
         "--name=teaclave-sdk-devcontainer",
-        "--privileged",
-        "--device=/dev/sgx_enclave:/dev/sgx/enclave",
-        "--device=/dev/sgx_provision:/dev/sgx/provision",
-        "--device=/dev/sgx_vepc:/dev/sgx/vepc",
-        "--publish",
-        "127.0.0.1:2222:2222"
+        "--platform=linux/amd64",
+        "--privileged"
     ],
-    "overrideCommand": false,
-    "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-    "forwardPorts": [2222],
-    "mounts": ["source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"],
-    "containerEnv": {
-        "SSH_AUTH_SOCK": "/ssh-agent"
-    },
-    "postCreateCommand": "sudo passwd dev"
+    "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}"
 }
