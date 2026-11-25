@@ -23,13 +23,8 @@ import org.graalvm.nativeimage.c.type.VoidPointer;
 /**
  * In-enclave entropy source backed by {@code sgx_read_rand} (RDRAND).
  * <p>
- * Used by {@code NativePRNGSubstitutions.readFully} to fetch entropy without
- * traversing the {@code callbacks_t.get_random_number} OCALL indirection.
- * That path is hostile to GraalVM's safepoint model under concurrent ECALLs:
- * it requires a per-TCS callbacks lookup and exposes the calling
- * thread to a safepoint window. 
- * <p>
- * RDRAND runs entirely inside the enclave (no OCALL = no callbacks indirection)
+ * Used by {@code NativePRNGSubstitutions.readFully} (TEE_SDK images only) so entropy
+ * does not depend on the per-ECALL {@code callbacks_t} pointer.
  */
 public final class NativeEnclaveRandom {
     private NativeEnclaveRandom() {}
