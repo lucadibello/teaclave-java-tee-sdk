@@ -18,7 +18,7 @@
 # Teaclave Java TEE SDK Devcontainer
 
 Builds the `base` stage of `tools/cicd/ubuntu-26.04/Dockerfile` (Ubuntu 26.04, SGX SDK 2.30,
-GraalVM 22.2.0 with `native-image`, Maven). amd64 only.
+GraalVM CE 25.6.5.1 / JDK 25 with `native-image`, Maven). amd64 only.
 
 Requires Docker and the devcontainer CLI (`npm install -g @devcontainers/cli`). The container runs
 privileged, so on an SGX host `/dev/sgx_*` show up inside it; without SGX (e.g. macOS) only

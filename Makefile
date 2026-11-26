@@ -27,6 +27,10 @@ GRAALVM_HOME ?= $(JAVA_HOME)
 SGX_MODE    ?= HW
 
 export JAVA_HOME := $(GRAALVM_HOME)
+export GRAALVM_HOME
+# The builder jars and graal-processor come from this installation, so its version drives the build.
+GRAALVM_VERSION := $(shell sed -n 's/^GRAALVM_VERSION="\(.*\)"/\1/p' $(GRAALVM_HOME)/release)
+override MAVEN_FLAGS += -Dgraalvm.version=$(GRAALVM_VERSION)
 # Read by sdk/native/config/platform/tee_sdk_svm/jni/config.mk (SDK and app enclave builds).
 export SGX_MODE
 # The *_sim runtime libraries ship only with the SGX SDK, not with the system packages.
@@ -40,7 +44,7 @@ all: sdk
 
 help:
 	@echo "Make targets:"
-	@echo "  make deps     - Install sgx-stdc-ex into the SGX SDK and graal-processor into ~/.m2."
+	@echo "  make deps     - Install sgx-stdc-ex into the SGX SDK and graal-processor into ~/.m2; generate graal_isolate.h."
 	@echo "  make [sdk]    - deps + build and install BouncyCastle native and the SDK into ~/.m2."
 	@echo "  make install  - sdk + copy bin/config/stubs/build_app to PREFIX."
 	@echo "  make test     - Build and run the test suite (test/Makefile)."
@@ -56,10 +60,14 @@ help:
 	@echo "                          Rebuild everything (sdk and test) when switching modes."
 
 # Intel dropped the stdc_ex POSIX layer after SGX SDK 2.17; the SDK links against this rebuild.
+# GraalVM no longer ships graal_isolate.h; native-image emits it next to every shared image, so an empty
+# one yields the header for the SDK's native wrappers, always matching the installed GraalVM.
 deps:
 	$(MAKE) -C third-party-libs/sgx-stdc-ex install clean SGX_SDK=$(SGX_SDK)
 	$(MVN) -q install:install-file -DgroupId=org.graalvm.compiler -DartifactId=graal-processor \
-		-Dversion=22.2.0 -Dpackaging=jar -Dfile=$(GRAALVM_HOME)/lib/graal/graal-processor.jar
+		-Dversion=$(GRAALVM_VERSION) -Dpackaging=jar -Dfile=$(GRAALVM_HOME)/lib/graal/graal-processor.jar
+	tmp=$$(mktemp -d) && $(GRAALVM_HOME)/bin/native-image --shared -Ob -cp $$tmp -o $$tmp/graal_isolate \
+		&& cp $$tmp/graal_isolate.h sdk/native/include/; rc=$$?; rm -rf $$tmp; exit $$rc
 
 sdk: deps
 	$(MVN) -f third-party-libs/bouncycastle-native/pom.xml $(MAVEN_FLAGS) clean install
@@ -77,3 +85,4 @@ clean:
 	$(MVN) -q -f third-party-libs/bouncycastle-native/pom.xml clean
 	$(MAKE) -C test clean
 	$(MAKE) -C third-party-libs/sgx-stdc-ex clean
+	rm -f sdk/native/include/graal_isolate.h
