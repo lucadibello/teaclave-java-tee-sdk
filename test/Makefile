@@ -5,8 +5,10 @@ JAR      := host/target/host-0.1.0-jar-with-dependencies.jar
 MVN             ?= mvn
 MAVEN_FLAGS     ?= -DskipTests
 ENCLAVE_PROFILE ?= -Pnative
+# no sudo when already root (the 26.04 image has none)
+SUDO            ?= $(if $(filter 0,$(shell id -u)),,sudo)
 
-.PHONY: all build clean common enclave host test test-console test-method help
+.PHONY: all build clean common enclave host test test-debug test-method help
 
 all: build
 
@@ -41,11 +43,11 @@ host:
 	$(MVN) -f $(ROOT_POM) -pl host -am $(MAVEN_FLAGS) package
 
 test:
-	sudo $(MVN) -f $(ROOT_POM) test -pl host -am
+	$(SUDO) $(MVN) -f $(ROOT_POM) test -pl host -am
 
 test-debug:
 	@TEST_CP=$$($(MVN) -f host/pom.xml -q dependency:build-classpath -DincludeScope=test -Dmdep.outputFile=/dev/stdout 2>/dev/null); \
-	sudo java -cp "$(JAR):host/target/test-classes:$$TEST_CP" \
+	$(SUDO) java -cp "$(JAR):host/target/test-classes:$$TEST_CP" \
 		org.junit.platform.console.ConsoleLauncher execute \
 		--scan-classpath \
 		--disable-banner \
@@ -53,7 +55,7 @@ test-debug:
 
 test-method:
 	@TEST_CP=$$($(MVN) -f host/pom.xml -q dependency:build-classpath -DincludeScope=test -Dmdep.outputFile=/dev/stdout 2>/dev/null); \
-	sudo java -cp "$(JAR):host/target/test-classes:$$TEST_CP" \
+	$(SUDO) java -cp "$(JAR):host/target/test-classes:$$TEST_CP" \
 		org.junit.platform.console.ConsoleLauncher execute \
 		--select-method=org.apache.teaclave.javasdk.test.host.$(CLASS)#$(METHOD) \
 		--disable-banner \

@@ -44,7 +44,8 @@ public final class NativePRNGSubstitutions {
 
         @Override
         public boolean getAsBoolean() {
-            return EnclaveOptions.UseNativeGetRandom.getValue();
+            // Outside the enclave (MOCK_IN_SVM) /dev/urandom works
+            return EnclaveOptions.RunInEnclave.getValue() && EnclaveOptions.UseNativeGetRandom.getValue();
         }
     }
 
@@ -107,14 +108,6 @@ public final class NativePRNGSubstitutions {
 
         /*
          * Fetch entropy directly from sgx_read_rand (RDRAND) inside the enclave.
-         *
-         * The upstream implementation routed through callbacks_t.get_random_number,
-         * a host-shaped function pointer reached via EnclaveEntry.getCallBackMethods().
-         * Under concurrent ECALLs that path is hostile to GraalVM's safepoint model:
-         * it requires a per-TCS callbacks lookup on every entropy fetch and historically
-         * exposed the calling thread to a safepoint window.
-         * NativeEnclaveRandom.readRand calls sgx_read_rand entirely inside the enclave -
-         * no OCALL, no callbacks indirection, no safepoint hazard.
          */
         @Substitute
         private static void readFully(InputStream in, byte[] data) {
