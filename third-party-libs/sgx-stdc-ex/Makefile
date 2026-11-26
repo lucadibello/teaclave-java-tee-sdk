@@ -1,3 +1,21 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
 # Intel "stdc_ex" POSIX layer (libsgx_tstdc_ex.a / libsgx_ustdc_ex.a + sgx_stdc_ex.edl + extra tlibc
 # headers), rebuilt against a stock Intel SGX SDK. Upstream only ever shipped it in the linux-sgx tag
 # stdc_ex_1.0 (= sgx_2.17.1 + 1 commit); newer SDKs dropped it, but the TEE_SDK enclave depends on it.
