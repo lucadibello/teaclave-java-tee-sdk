@@ -9,12 +9,14 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG SGX_SDK_VERSION=2.30.101.1
 ARG SGX_REPO=https://download.01.org/intel-sgx
-ARG GRAALVM_VERSION=22.2.0
+# GraalVM CE innovation release (JDK 25). Asset names: github.com/graalvm/graalvm-ce-builds/releases
+ARG GRAALVM_TAG=graal-25.6.5.1
+ARG GRAALVM_ASSET=graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    GRAALVM_HOME=/root/tools/graalvm-ce-java17-${GRAALVM_VERSION} \
-    JAVA_HOME=/root/tools/graalvm-ce-java17-${GRAALVM_VERSION} \
-    PATH=/root/tools/graalvm-ce-java17-${GRAALVM_VERSION}/bin:${PATH}
+    GRAALVM_HOME=/root/tools/graalvm \
+    JAVA_HOME=/root/tools/graalvm \
+    PATH=/root/tools/graalvm/bin:${PATH}
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
@@ -39,13 +41,11 @@ RUN curl -fsSL -o /tmp/sgx_sdk.bin \
   && /tmp/sgx_sdk.bin --prefix /opt/teesdk \
   && rm /tmp/sgx_sdk.bin
 
-# GraalVM CE 22.2 (Java 17) + native-image. The graalvm.org component catalog is gone: install from the release jar.
-RUN mkdir -p /root/tools \
-  && base="https://github.com/graalvm/graalvm-ce-builds/releases/download/vm-${GRAALVM_VERSION}" \
-  && curl -fsSL "${base}/graalvm-ce-java17-linux-amd64-${GRAALVM_VERSION}.tar.gz" | bsdtar -xzf - -C /root/tools \
-  && curl -fsSL -o /tmp/native-image.jar "${base}/native-image-installable-svm-java17-linux-amd64-${GRAALVM_VERSION}.jar" \
-  && gu install -L /tmp/native-image.jar \
-  && rm /tmp/native-image.jar
+# GraalVM CE (JDK 25); native-image is bundled since 23.0, so there is no `gu install` step.
+RUN mkdir -p /root/tools/graalvm \
+  && curl -fsSL "https://github.com/graalvm/graalvm-ce-builds/releases/download/${GRAALVM_TAG}/${GRAALVM_ASSET}" \
+    | bsdtar -xzf - -C /root/tools/graalvm --strip-components 1 \
+  && native-image --version
 
 # --- Build the SDK and install it to /opt/javaenclave ---------------------------------------
 FROM base AS sdk
