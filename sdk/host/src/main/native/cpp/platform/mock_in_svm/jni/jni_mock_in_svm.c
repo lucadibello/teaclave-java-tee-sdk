@@ -203,6 +203,8 @@ JavaEnclave_MockSVMNativeSvmDetachIsolate(JNIEnv *env, jobject obj, jlong enclav
     if (!graal_detach_all_threads_and_tear_down_isolate) {
         THROW_EXCEPTION(env, ENCLAVE_DESTROYING_EXCEPTION, "graal_detach_all_threads_and_tear_down_isolate dlsym error.")
     }
+    // the tear-down must run on an IsolateThread of the calling thread using
+    // NOTE: same approach as in TEE_SDK mode (refer to `enclave_svm_isolate_destroy`)
     graal_isolate_t* (*graal_get_isolate)(graal_isolatethread_t* thread) =
     (graal_isolate_t* (*)(graal_isolatethread_t*)) dlsym((void *)enclave_handler, "graal_get_isolate");
     int (*graal_attach_thread)(graal_isolate_t* isolate, graal_isolatethread_t** thread) =
@@ -210,7 +212,6 @@ JavaEnclave_MockSVMNativeSvmDetachIsolate(JNIEnv *env, jobject obj, jlong enclav
     if (!graal_get_isolate || !graal_attach_thread) {
         THROW_EXCEPTION(env, ENCLAVE_DESTROYING_EXCEPTION, "graal_get_isolate/graal_attach_thread dlsym error.")
     }
-    // the tear-down must run on an IsolateThread of the calling thread:
     // get isolate + attach thread to it
     graal_isolate_t* isolate = graal_get_isolate((graal_isolatethread_t*)isolate_thread_handler);
     graal_isolatethread_t* current_thread = NULL;
