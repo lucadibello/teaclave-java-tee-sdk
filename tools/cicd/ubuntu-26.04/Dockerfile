@@ -26,6 +26,8 @@ FROM ubuntu:26.04 AS base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG SGX_SDK_VERSION=2.30.101.1
+# Server directory is major.minor.patch (2.30.1); the file name uses Intel's 2.30.101.1 form.
+ARG SGX_SDK_DIR=2.30.1
 ARG SGX_REPO=https://download.01.org/intel-sgx
 # GraalVM CE innovation release (JDK 25). Asset names: github.com/graalvm/graalvm-ce-builds/releases
 ARG GRAALVM_TAG=graal-25.6.5.1
@@ -53,7 +55,7 @@ RUN apt-get update \
 
 # Intel SGX SDK (paths below are hard-coded by the SDK build: /opt/teesdk/sgxsdk).
 RUN curl -fsSL -o /tmp/sgx_sdk.bin \
-    "${SGX_REPO}/latest/linux-latest/distro/ubuntu26.04-server/sgx_linux_x64_sdk_${SGX_SDK_VERSION}.bin" \
+    "${SGX_REPO}/sgx-linux/${SGX_SDK_DIR}/distro/ubuntu26.04-server/sgx_linux_x64_sdk_${SGX_SDK_VERSION}.bin" \
   && sed -i '0,/^tar zxf/s//bsdtar zxf/' /tmp/sgx_sdk.bin \
   && chmod +x /tmp/sgx_sdk.bin \
   && /tmp/sgx_sdk.bin --prefix /opt/teesdk \
