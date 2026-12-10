@@ -173,7 +173,8 @@ void* _mmap(
 
     // length is rounded up to nearest page size.
     length = ROUND_TO(length, SE_PAGE_SIZE);
-    vector_length = ROUND_TO(length/8, 8);
+    // One bit per page; munmap_internal reads one byte past the last full one.
+    vector_length = ROUND_TO(length / SE_PAGE_SIZE / 8 + 1, 8);
 
     // Allocate objects.
     vector = (uint8_t*)calloc(vector_length, 1);
