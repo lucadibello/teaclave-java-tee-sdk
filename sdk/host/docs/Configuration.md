@@ -39,6 +39,11 @@ Teaclave Java TEE SDK provides some customized property setting for different sc
 | org.apache.teaclave.javasdk.enclave.teesdk.symbol.trace | true(false) | help to trace undefined symbols invocation in TEE_SDK, default value is disable. |
 | org.apache.teaclave.javasdk.enclave.teesdk.maxheap_MB   |             | gc max heap size(MB) in tee sdk enclave.                                         |
 
+The Java heap of a TEE_SDK enclave is carved out of the enclave heap (`HeapMaxSize` in `TeeSDK.conf`) when the
+enclave starts: it gets the enclave heap minus a quarter of it (at least 32 MB, at most 256 MB) that stays free for
+native allocations. A larger `maxheap_MB` is capped to that size. Size `HeapMaxSize` for the Java heap you need
+plus that margin.
+
 
 ### EMBEDDED_LIB_OS Enclave Property Configuration Setting
 
