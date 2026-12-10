@@ -18,6 +18,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/mman.h>
 
 #include "unistd.h"
 #include "sgx_mmap.h"
@@ -40,32 +43,62 @@ long virtual_page_size() {
     return getpagesize();
 }
 
-// mmap and munmap is only partially supported in tee sdk enclave, and mmap doesn't
-// support memory space reserve, but support memory space allocation.
-void* mmap(void *hint, int size, int prot, int flags) {
+/*
+ * The SVM heap maps its memory through PosixVirtualMemoryProvider:
+ *  - reserve:  mmap(NULL, n, PROT_NONE, MAP_PRIVATE|MAP_ANON|MAP_NORESERVE)          flags 0x4022
+ *  - commit:   mmap(addr, n, PROT_READ|PROT_WRITE, MAP_FIXED|MAP_PRIVATE|MAP_ANON)   flags 0x32
+ *  - uncommit: mmap(addr, n, PROT_NONE, MAP_FIXED|MAP_PRIVATE|MAP_ANON|MAP_NORESERVE) flags 0x4032
+ *  - free:     munmap(addr, n)
+ * Without EDMM, enclave pages cannot be reserved and committed separately, so a reservation takes
+ * real memory from the enclave heap and commit/uncommit work inside it.
+ */
+#define SVM_MAP_RESERVE  (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)
+#define SVM_MAP_COMMIT   (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS)
+#define SVM_MAP_UNCOMMIT (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE)
+
+void* mmap(void *hint, size_t size, int prot, int flags, int fd, off_t offset) {
     TRACE_SYMBOL_CALL();
-    void *ptr = 0;
-    // flags == 0x4022, svm runtime expects to reserve a memory buffer with giving start address hint;
-    // flags == 0x22 and hint == 0x0, svm runtime expects to reserve a memory buffer, the start address depends.
-    // Both the two scene, Teaclave Java TEE SDK view them as enclave memory allocation, while not memory space reserve.
-    if ((flags == 0x4022) || (flags == 0x22 && hint == 0x0 && prot == 0x3)) {
-        // fd mapping is not supported in enclave, so the last two parameters of
-        // (int fd, off_t offset) must be (-1, 0);
-        // parameter pro = 0x3 (0B0011) indicates allocated buffer could be read and written.
-        // parameter flags = 0x21, because ts_mmap only support this kind of operation.
-        ptr = _mmap(hint, size, 0x3, 0x21, -1, 0);
-    } else if (flags == 0x32) {
+    (void)fd;
+    (void)offset;
+    void *ptr = MAP_FAILED;
+    if (flags == SVM_MAP_RESERVE || (flags == (MAP_PRIVATE | MAP_ANONYMOUS) && hint == NULL && prot == (PROT_READ | PROT_WRITE))) {
+        // Allocate (zeroed) enclave memory. ts_mmap only supports private anonymous read/write mappings.
+        ptr = _mmap(hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    } else if (flags == SVM_MAP_COMMIT && hint != NULL) {
+        // MAP_FIXED replaces the range with fresh zero pages. The SVM heap relies on that: it hands
+        // out newly committed memory as large-array chunks without clearing it, and the range may
+        // have held objects before. The pages are already in the enclave, so clear them here.
+        memset(hint, 0, size);
+        ptr = hint;
+    } else if (flags == SVM_MAP_UNCOMMIT && hint != NULL && prot == PROT_NONE) {
+        // The pages stay in the reservation; the next commit clears them.
         ptr = hint;
     } else {
-        if(enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: unsupported mmap operation in tee sdk enclave: 0x%lx, ptr is: %p, size is: %d, prot is: 0x%x, flags is: 0x%x.\n", (uint64_t)hint, ptr, size, prot, flags);
+        if (enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: unsupported mmap operation in tee sdk enclave: %p, size is: %zu, prot is: 0x%x, flags is: 0x%x.\n", hint, size, prot, flags);
         ASSERT();
+        errno = EINVAL;
     }
-    if(enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: mmap operation in tee sdk enclave: 0x%lx, ptr is: %p, size is: %d, prot is: 0x%x, flags is: 0x%x.\n", (uint64_t)hint, ptr, size, prot, flags);
+    if (enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: mmap operation in tee sdk enclave: %p, ptr is: %p, size is: %zu, prot is: 0x%x, flags is: 0x%x.\n", hint, ptr, size, prot, flags);
     return ptr;
 }
 
-int munmap(void *addr, int size) {
+int munmap(void *addr, size_t size) {
     TRACE_SYMBOL_CALL();
-    if(enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: unmmap operation in tee sdk enclave: addr is: %p, size is: %d\n", addr, size);
+    if (enable_trace_symbol_calling == 0x1) printf("Teaclave Java TEE SDK Warning: unmmap operation in tee sdk enclave: addr is: %p, size is: %zu\n", addr, size);
     return _munmap(addr, size);
+}
+
+/*
+ * Size of the address space the SVM heap reserves at isolate creation (-XX:ReservedAddressSpaceSize).
+ * By default it asks for at least 32 GiB, which cannot come out of the enclave heap. Give it the
+ * enclave heap minus room for native allocations (ECALL buffers, SVM bookkeeping, mmap metadata).
+ */
+size_t svm_reserved_address_space_size(void) {
+    const size_t mib = 1024 * 1024;
+    size_t heap = get_heap_size();
+    size_t native = heap / 4;
+    if (native < 32 * mib) native = 32 * mib;
+    if (native > 256 * mib) native = 256 * mib;
+    if (native > heap / 2) native = heap / 2;
+    return (heap - native) & ~(mib - 1);
 }

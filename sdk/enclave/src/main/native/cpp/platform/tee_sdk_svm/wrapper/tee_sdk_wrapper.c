@@ -30,6 +30,9 @@
 #include "tee_sdk_symbol.h"
 #include "tee_sdk_wrapper.h"
 
+/* edge_routines/sgx_mmap.c */
+extern size_t svm_reserved_address_space_size(void);
+
 typedef int (*enclave_calling_stub)(uint64_t isolate, enc_data_t* input, enc_data_t* output, callbacks_t* callback);
 
 /* The enclave hosts a single isolate. In-enclave threads need it before SVM attaches them. */
@@ -83,10 +86,14 @@ int enclave_svm_isolate_create(void* isolate, void* isolateThread, int flag, cha
 
     // Set graal_create_isolate_params_t param as NULL
     enable_trace_symbol_calling = flag;
-    int argc = 2;
-    char* parameters[2];
+    // The heap reservation must fit in the enclave heap; the default (32 GiB) cannot.
+    char reserved[64];
+    snprintf(reserved, sizeof(reserved), "-XX:ReservedAddressSpaceSize=%zu", svm_reserved_address_space_size());
+    int argc = 3;
+    char* parameters[3];
     parameters[0] = NULL;
     parameters[1] = args;
+    parameters[2] = reserved;
     int ret = create_isolate_with_params(argc, parameters, &isolate_t, &thread_t);
     if (ret == 0) { g_isolate = isolate_t; }
     *(uint64_t*)isolate = (uint64_t)isolate_t;
